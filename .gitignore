@@ -1,0 +1,7 @@
+.env
+config.local.js
+venv/
+__pycache__/
+*.pyc
+chroma_data/
+.vscode/

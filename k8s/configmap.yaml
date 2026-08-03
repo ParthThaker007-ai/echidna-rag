@@ -1,0 +1,30 @@
+# k8s/configmap.yaml
+#
+# Non-secret configuration. Anything sensitive (API keys, passwords)
+# goes in a Secret instead - see secret.yaml.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: echidna-config
+data:
+  GROQ_MODEL: "llama-3.1-8b-instant"
+  EMBEDDING_MODEL: "all-MiniLM-L6-v2"
+  RERANK_MODEL: "cross-encoder/ms-marco-MiniLM-L-6-v2"
+  CHROMA_PATH: "/data/chroma_data"
+  COLLECTION_NAME: "my_documents"
+  MAX_RETRIES: "2"
+  DEFAULT_N_RESULTS: "2"
+  RETRIEVAL_CANDIDATES_MULTIPLIER: "4"
+  REDIS_PORT: "6379"
+  REDIS_SSL: "true"
+  CACHE_TTL_SECONDS: "3600"
+  # host.docker.internal lets a pod reach services running on YOUR
+  # Windows machine (like the Kafka container from docker-compose,
+  # which is NOT part of this Kubernetes cluster). This only works
+  # with Docker Desktop's local Kubernetes - a real cloud cluster
+  # would instead point to Kafka running as its own Kubernetes
+  # service, or a managed Kafka endpoint.
+  KAFKA_BOOTSTRAP_SERVERS: "host.docker.internal:9092"
+  KAFKA_AUDIT_TOPIC: "audit.log"
+  KAFKA_VALIDATION_FAILED_TOPIC: "validation.failed"

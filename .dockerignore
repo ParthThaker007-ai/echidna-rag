@@ -1,0 +1,9 @@
+.env
+venv/
+__pycache__/
+*.pyc
+chroma_data/
+.git/
+.gitignore
+README.md
+flagged_for_review.jsonl

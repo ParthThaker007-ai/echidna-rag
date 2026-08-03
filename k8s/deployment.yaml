@@ -1,0 +1,70 @@
+# k8s/deployment.yaml
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echidna-rag
+spec:
+  # 1 replica, deliberately - see the note in pvc.yaml about why
+  # scaling this further needs a shared/external vector store first.
+  replicas: 1
+  selector:
+    matchLabels:
+      app: echidna-rag
+  template:
+    metadata:
+      labels:
+        app: echidna-rag
+    spec:
+      containers:
+        - name: echidna-rag
+          image: echidna-rag:latest
+          # Never pull from a registry for a locally-built image -
+          # without this, Kubernetes tries to pull "echidna-rag:latest"
+          # from Docker Hub (where it doesn't exist) instead of using
+          # the image you built locally.
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: echidna-config
+            - secretRef:
+                name: echidna-secrets
+          volumeMounts:
+            - name: chroma-storage
+              mountPath: /data/chroma_data
+          # Resource requests/limits: requests = what the pod is
+          # guaranteed; limits = the hard ceiling. Without these, one
+          # misbehaving pod could starve every other pod on the node -
+          # a real incident class in production Kubernetes clusters.
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          # Liveness: if this fails repeatedly, Kubernetes KILLS and
+          # RESTARTS the container - for recovering from a truly stuck
+          # process.
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          # Readiness: if this fails, Kubernetes stops SENDING TRAFFIC
+          # to this pod (but doesn't restart it) - for temporary "not
+          # ready yet" states, like still loading the ML models at
+          # startup.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+      volumes:
+        - name: chroma-storage
+          persistentVolumeClaim:
+            claimName: chroma-data-pvc

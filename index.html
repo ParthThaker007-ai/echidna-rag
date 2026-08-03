@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ECHIDNA // Agentic RAG Console</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet">
+    <style>
+         :root {
+            --bg: #0A0C10;
+            --surface: #12151C;
+            --surface-2: #171B24;
+            --border: #232833;
+            --text: #E7ECF2;
+            --muted: #7C8798;
+            --ok: #35D488;
+            --warn: #E8A94D;
+            --info: #4FA8E8;
+            --danger: #E8604D;
+        }
+        
+        * {
+            box-sizing: border-box;
+        }
+        
+        html,
+        body {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            background: var(--bg);
+            color: var(--text);
+            font-family: 'IBM Plex Sans', sans-serif;
+        }
+        
+        .mono {
+            font-family: 'IBM Plex Mono', monospace;
+        }
+        
+        #app {
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+        
+        header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 14px 20px;
+            border-bottom: 1px solid var(--border);
+            background: var(--surface);
+        }
+        
+        .brand {
+            display: flex;
+            align-items: baseline;
+            gap: 10px;
+        }
+        
+        .brand h1 {
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 15px;
+            font-weight: 600;
+            letter-spacing: 0.12em;
+            margin: 0;
+            color: var(--text);
+        }
+        
+        .brand span.tag {
+            font-size: 11px;
+            color: var(--muted);
+            letter-spacing: 0.05em;
+        }
+        
+        .status {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 11px;
+            color: var(--muted);
+            letter-spacing: 0.05em;
+        }
+        
+        .dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--muted);
+            box-shadow: 0 0 0 0 rgba(0, 0, 0, 0);
+            transition: background 0.3s;
+        }
+        
+        .dot.online {
+            background: var(--ok);
+            box-shadow: 0 0 6px var(--ok);
+        }
+        
+        .dot.offline {
+            background: var(--danger);
+            box-shadow: 0 0 6px var(--danger);
+        }
+        
+        .gear {
+            background: none;
+            border: 1px solid var(--border);
+            color: var(--muted);
+            border-radius: 6px;
+            width: 30px;
+            height: 30px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        
+        .gear:hover {
+            color: var(--text);
+            border-color: var(--muted);
+        }
+        
+        #settings {
+            display: none;
+            padding: 14px 20px;
+            background: var(--surface-2);
+            border-bottom: 1px solid var(--border);
+            gap: 12px;
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 12px;
+        }
+        
+        #settings.open {
+            display: flex;
+            flex-wrap: wrap;
+        }
+        
+        #settings label {
+            color: var(--muted);
+            margin-right: 6px;
+        }
+        
+        #settings input {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            color: var(--text);
+            padding: 6px 8px;
+            border-radius: 4px;
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 12px;
+            min-width: 220px;
+        }
+        
+        #log {
+            flex: 1;
+            overflow-y: auto;
+            padding: 24px 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 22px;
+        }
+        
+        .turn {
+            max-width: 720px;
+            margin: 0 auto;
+            width: 100%;
+        }
+        
+        .q {
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 13px;
+            color: var(--info);
+            margin-bottom: 10px;
+        }
+        
+        .q::before {
+            content: "> ";
+            color: var(--muted);
+        }
+        
+        .trace {
+            display: flex;
+            gap: 6px;
+            margin-bottom: 10px;
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 10px;
+            letter-spacing: 0.06em;
+        }
+        
+        .trace .step {
+            padding: 3px 8px;
+            border: 1px solid var(--border);
+            border-radius: 3px;
+            color: var(--muted);
+            transition: all 0.25s ease;
+        }
+        
+        .trace .step.active {
+            color: var(--bg);
+            background: var(--info);
+            border-color: var(--info);
+        }
+        
+        .trace .step.pass {
+            color: var(--bg);
+            background: var(--ok);
+            border-color: var(--ok);
+        }
+        
+        .trace .step.fail {
+            color: var(--bg);
+            background: var(--warn);
+            border-color: var(--warn);
+        }
+        
+        .answer {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 16px 18px;
+            font-size: 14.5px;
+            line-height: 1.6;
+            white-space: pre-wrap;
+        }
+        
+        .answer .cursor {
+            display: inline-block;
+            width: 7px;
+            height: 15px;
+            background: var(--info);
+            vertical-align: text-bottom;
+            animation: blink 1s step-start infinite;
+        }
+        
+        @keyframes blink {
+            50% {
+                opacity: 0;
+            }
+        }
+        
+        .meta-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-top: 10px;
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 11px;
+        }
+        
+        .badge {
+            padding: 2px 8px;
+            border-radius: 3px;
+            letter-spacing: 0.05em;
+        }
+        
+        .badge.validated {
+            background: rgba(53, 212, 136, 0.15);
+            color: var(--ok);
+            border: 1px solid rgba(53, 212, 136, 0.4);
+        }
+        
+        .badge.flagged {
+            background: rgba(232, 169, 77, 0.15);
+            color: var(--warn);
+            border: 1px solid rgba(232, 169, 77, 0.4);
+        }
+        
+        .badge.cached {
+            background: rgba(79, 168, 232, 0.15);
+            color: var(--info);
+            border: 1px solid rgba(79, 168, 232, 0.4);
+        }
+        
+        .cite-toggle {
+            color: var(--muted);
+            cursor: pointer;
+            text-decoration: underline dotted;
+        }
+        
+        .citations {
+            margin-top: 10px;
+            display: none;
+            flex-direction: column;
+            gap: 8px;
+        }
+        
+        .citations.open {
+            display: flex;
+        }
+        
+        .citation {
+            background: var(--surface-2);
+            border: 1px solid var(--border);
+            border-left: 2px solid var(--info);
+            border-radius: 4px;
+            padding: 10px 12px;
+            font-size: 12.5px;
+            color: var(--muted);
+            line-height: 1.5;
+        }
+        
+        .citation .src {
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 10px;
+            color: var(--info);
+            margin-bottom: 4px;
+            letter-spacing: 0.04em;
+        }
+        
+        .error-box {
+            background: rgba(232, 96, 77, 0.1);
+            border: 1px solid rgba(232, 96, 77, 0.4);
+            color: var(--danger);
+            padding: 12px 14px;
+            border-radius: 6px;
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 12.5px;
+        }
+        
+        footer {
+            border-top: 1px solid var(--border);
+            background: var(--surface);
+            padding: 14px 20px 18px;
+        }
+        
+        #composer {
+            max-width: 720px;
+            margin: 0 auto;
+            display: flex;
+            gap: 10px;
+        }
+        
+        #composer textarea {
+            flex: 1;
+            resize: none;
+            background: var(--bg);
+            border: 1px solid var(--border);
+            color: var(--text);
+            padding: 10px 12px;
+            border-radius: 6px;
+            font-family: 'IBM Plex Sans', sans-serif;
+            font-size: 14px;
+            line-height: 1.4;
+            height: 42px;
+            max-height: 120px;
+        }
+        
+        #composer textarea:focus {
+            outline: none;
+            border-color: var(--info);
+        }
+        
+        #composer button {
+            background: var(--info);
+            color: var(--bg);
+            border: none;
+            border-radius: 6px;
+            padding: 0 18px;
+            font-family: 'IBM Plex Mono', monospace;
+            font-weight: 600;
+            font-size: 12px;
+            letter-spacing: 0.04em;
+            cursor: pointer;
+        }
+        
+        #composer button:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+        }
+        
+        #composer button:hover:not(:disabled) {
+            filter: brightness(1.1);
+        }
+        
+         ::-webkit-scrollbar {
+            width: 8px;
+        }
+        
+         ::-webkit-scrollbar-thumb {
+            background: var(--border);
+            border-radius: 4px;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="app">
+        <header>
+            <div class="brand">
+                <h1>ECHIDNA</h1>
+                <span class="tag mono">agentic rag console</span>
+            </div>
+            <div class="status">
+                <div class="dot" id="statusDot"></div>
+                <span id="statusText">connecting...</span>
+                <button class="gear" id="gearBtn" title="Settings">&#9881;</button>
+            </div>
+        </header>
+
+        <div id="settings">
+            <div>
+                <label>API base</label>
+                <input id="baseUrlInput" value="http://localhost:8000" />
+            </div>
+            <div>
+                <label>X-API-Key</label>
+                <input id="apiKeyInput" type="password" placeholder="your API key" />
+            </div>
+        </div>
+
+        <div id="log"></div>
+
+        <footer>
+            <div id="composer">
+                <textarea id="queryInput" placeholder="Ask something about your ingested documents..." rows="1"></textarea>
+                <button id="sendBtn">SEND</button>
+            </div>
+        </footer>
+    </div>
+
+    <script src="config.local.js" onerror="window.ECHIDNA_CONFIG = window.ECHIDNA_CONFIG || {};"></script>
+    <script>
+        const $ = (id) => document.getElementById(id);
+        const log = $('log');
+        const statusDot = $('statusDot');
+        const statusText = $('statusText');
+        const gearBtn = $('gearBtn');
+        const settingsPanel = $('settings');
+        const baseUrlInput = $('baseUrlInput');
+        const apiKeyInput = $('apiKeyInput');
+        const queryInput = $('queryInput');
+        const sendBtn = $('sendBtn');
+
+        // Pre-fill from config.local.js if it was found (see that file for why
+        // this lives outside index.html itself). Falls back to defaults silently
+        // if the file is missing or empty.
+        const cfg = window.ECHIDNA_CONFIG || {};
+        if (cfg.baseUrl) baseUrlInput.value = cfg.baseUrl;
+        if (cfg.apiKey) apiKeyInput.value = cfg.apiKey;
+
+        const STAGES = ['RETRIEVE', 'RERANK', 'GENERATE', 'VALIDATE'];
+
+        gearBtn.addEventListener('click', () => settingsPanel.classList.toggle('open'));
+
+        queryInput.addEventListener('input', () => {
+            queryInput.style.height = '42px';
+            queryInput.style.height = Math.min(queryInput.scrollHeight, 120) + 'px';
+        });
+        queryInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendQuery();
+            }
+        });
+        sendBtn.addEventListener('click', sendQuery);
+
+        function baseUrl() {
+            return baseUrlInput.value.replace(/\/$/, '');
+        }
+
+        async function checkHealth() {
+            try {
+                const res = await fetch(baseUrl() + '/health');
+                const data = await res.json();
+                if (data.agent_ready) {
+                    statusDot.className = 'dot online';
+                    statusText.textContent = 'agent ready';
+                } else {
+                    statusDot.className = 'dot';
+                    statusText.textContent = 'starting up...';
+                }
+            } catch (e) {
+                statusDot.className = 'dot offline';
+                statusText.textContent = 'unreachable';
+            }
+        }
+        checkHealth();
+        setInterval(checkHealth, 8000);
+
+        function buildTraceEl() {
+            const trace = document.createElement('div');
+            trace.className = 'trace mono';
+            STAGES.forEach((s) => {
+                const el = document.createElement('div');
+                el.className = 'step';
+                el.textContent = s;
+                el.dataset.stage = s;
+                trace.appendChild(el);
+            });
+            return trace;
+        }
+
+        function setStage(traceEl, stageName, cls) {
+            const el = traceEl.querySelector(`[data-stage="${stageName}"]`);
+            if (el) {
+                el.classList.remove('active', 'pass', 'fail');
+                el.classList.add(cls);
+            }
+        }
+
+        async function sendQuery() {
+            const query = queryInput.value.trim();
+            if (!query) return;
+
+            queryInput.value = '';
+            queryInput.style.height = '42px';
+            sendBtn.disabled = true;
+
+            const turn = document.createElement('div');
+            turn.className = 'turn';
+
+            const qEl = document.createElement('div');
+            qEl.className = 'q';
+            qEl.textContent = query;
+            turn.appendChild(qEl);
+
+            const traceEl = buildTraceEl();
+            turn.appendChild(traceEl);
+
+            const answerEl = document.createElement('div');
+            answerEl.className = 'answer';
+            const cursor = document.createElement('span');
+            cursor.className = 'cursor';
+            answerEl.appendChild(cursor);
+            turn.appendChild(answerEl);
+
+            log.appendChild(turn);
+            log.scrollTop = log.scrollHeight;
+
+            setStage(traceEl, 'RETRIEVE', 'active');
+
+            try {
+                const res = await fetch(baseUrl() + '/query/stream', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-API-Key': apiKeyInput.value,
+                    },
+                    body: JSON.stringify({
+                        query,
+                        n_results: 2
+                    }),
+                });
+
+                if (!res.ok) {
+                    const body = await res.json().catch(() => ({}));
+                    throw new Error(body.detail || `HTTP ${res.status}`);
+                }
+
+                setStage(traceEl, 'RETRIEVE', 'pass');
+                setStage(traceEl, 'RERANK', 'pass');
+                setStage(traceEl, 'GENERATE', 'active');
+
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = '';
+                let answerText = '';
+                let sawFirstToken = false;
+
+                while (true) {
+                    const {
+                        done,
+                        value
+                    } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, {
+                        stream: true
+                    });
+
+                    const events = buffer.split('\n\n');
+                    buffer = events.pop(); // last (possibly incomplete) chunk stays in buffer
+
+                    for (const rawEvent of events) {
+                        if (!rawEvent.trim()) continue;
+                        const lines = rawEvent.split('\n');
+                        let eventType = 'message';
+                        let dataLine = '';
+                        for (const line of lines) {
+                            if (line.startsWith('event: ')) eventType = line.slice(7).trim();
+                            if (line.startsWith('data: ')) dataLine = line.slice(6);
+                        }
+                        if (!dataLine) continue;
+                        const payload = JSON.parse(dataLine);
+
+                        if (eventType === 'done') {
+                            setStage(traceEl, 'GENERATE', 'pass');
+                            setStage(traceEl, 'VALIDATE', payload.validated ? 'pass' : 'fail');
+                            renderMeta(turn, payload.validated, payload.citations, false);
+                        } else if (payload.delta) {
+                            if (!sawFirstToken) {
+                                answerEl.textContent = '';
+                                sawFirstToken = true;
+                            }
+                            answerText += payload.delta;
+                            answerEl.textContent = answerText;
+                            answerEl.appendChild(cursor);
+                            log.scrollTop = log.scrollHeight;
+                        }
+                    }
+                }
+                cursor.remove();
+            } catch (err) {
+                setStage(traceEl, 'RETRIEVE', 'fail');
+                const box = document.createElement('div');
+                box.className = 'error-box mono';
+                box.textContent = 'ERROR: ' + err.message;
+                turn.appendChild(box);
+                cursor.remove();
+            } finally {
+                sendBtn.disabled = false;
+                queryInput.focus();
+            }
+        }
+
+        function renderMeta(turn, validated, citations, fromCache) {
+            const row = document.createElement('div');
+            row.className = 'meta-row mono';
+
+            const badge = document.createElement('span');
+            badge.className = 'badge ' + (validated ? 'validated' : 'flagged');
+            badge.textContent = validated ? 'VALIDATED' : 'UNVERIFIED';
+            row.appendChild(badge);
+
+            if (fromCache) {
+                const cacheBadge = document.createElement('span');
+                cacheBadge.className = 'badge cached';
+                cacheBadge.textContent = 'CACHED';
+                row.appendChild(cacheBadge);
+            }
+
+            if (citations && citations.length) {
+                const toggle = document.createElement('span');
+                toggle.className = 'cite-toggle';
+                toggle.textContent = `${citations.length} source(s)`;
+                row.appendChild(toggle);
+
+                const citeBox = document.createElement('div');
+                citeBox.className = 'citations';
+                citations.forEach((c) => {
+                    const cEl = document.createElement('div');
+                    cEl.className = 'citation';
+                    const srcLabel = [c.source, c.page ? `p.${c.page}` : null].filter(Boolean).join(' · ');
+                    cEl.innerHTML = `<div class="src">${srcLabel || 'source'}</div>${c.text}`;
+                    citeBox.appendChild(cEl);
+                });
+
+                toggle.addEventListener('click', () => citeBox.classList.toggle('open'));
+                turn.appendChild(row);
+                turn.appendChild(citeBox);
+            } else {
+                turn.appendChild(row);
+            }
+        }
+    </script>
+</body>
+
+</html>

@@ -1,0 +1,21 @@
+# k8s/service.yaml
+#
+# A Service gives the pod(s) a stable network identity - pods get
+# recreated (new IP each time) constantly in Kubernetes, so nothing
+# should ever talk to a pod IP directly. LoadBalancer type works out
+# of the box with Docker Desktop's local Kubernetes, mapping straight
+# to localhost - a real cloud cluster would provision an actual cloud
+# load balancer here instead.
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: echidna-rag-service
+spec:
+  type: LoadBalancer
+  selector:
+    app: echidna-rag
+  ports:
+    - protocol: TCP
+      port: 8000
+      targetPort: 8000

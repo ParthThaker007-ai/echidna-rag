@@ -1,0 +1,25 @@
+# k8s/pvc.yaml
+#
+# Without this, chroma_data would live inside the container's
+# writable layer - and that's wiped every time the pod restarts,
+# which Kubernetes does often (deployments, crashes, node moves).
+# A PersistentVolumeClaim gives the pod durable storage that survives
+# restarts, backed by whatever storage class the cluster provides
+# (Docker Desktop provides a default one automatically for local use).
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: chroma-data-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce  # only one pod can mount this read-write at a time -
+                      # this is why the Deployment below runs 1 replica,
+                      # not many. Scaling a filesystem-backed vector
+                      # store to multiple replicas needs either a
+                      # ReadWriteMany storage class or a client-server
+                      # vector DB (e.g. a hosted Chroma/Qdrant/Pinecone
+                      # instance) instead of local file storage.
+  resources:
+    requests:
+      storage: 500Mi

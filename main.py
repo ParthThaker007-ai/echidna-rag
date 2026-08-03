@@ -1,0 +1,198 @@
+# main.py
+#
+# The FastAPI application. Run with:
+#   uvicorn main:app --reload
+# Then open http://127.0.0.1:8000/docs
+
+import json
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+
+# Logging MUST be configured before importing anything that logs at
+# import time (cache.py connects to Redis and logs the result as soon
+# as it's imported, not inside a function) - otherwise those INFO-level
+# logs get silently dropped by Python's default logging config.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+from config import settings  # noqa: F401,E402 - importing this early sets HF_HUB_OFFLINE
+from schemas import QueryRequest, QueryResponse, HealthResponse, Citation  # noqa: E402
+from auth import verify_api_key  # noqa: E402
+from agent import RAGAgent  # noqa: E402
+from cache import query_cache  # noqa: E402
+from kafka_producer import event_publisher  # noqa: E402
+
+agent_instance: RAGAgent | None = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup: build the agent (loads the embedding model, connects to
+    # Chroma, compiles the LangGraph graph) exactly once.
+    global agent_instance
+    logger.info("Initializing RAG agent...")
+    agent_instance = RAGAgent()
+    logger.info("Agent ready.")
+    yield
+    # Shutdown: flush any Kafka messages still in-flight so we don't
+    # silently drop the last few audit events when the server stops.
+    if event_publisher.producer is not None:
+        logger.info("Flushing pending Kafka messages...")
+        event_publisher.producer.flush(timeout=5)
+    logger.info("Shutting down.")
+
+
+app = FastAPI(
+    title="Agentic RAG API",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+# Dev-only CORS: allows the local UI (opened as a file, or served from
+# a different port) to call this API from the browser. allow_origins=["*"]
+# is fine here because we don't use cookies/credentials (auth is via the
+# X-API-Key header, not a session cookie) - never pair "*" with
+# allow_credentials=True, browsers reject that combination anyway.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health", response_model=HealthResponse)
+def health_check():
+    # Deliberately NOT behind auth - load balancers / uptime monitors
+    # need to reach this without credentials.
+    return HealthResponse(status="ok", agent_ready=agent_instance is not None)
+
+
+@app.post("/query", response_model=QueryResponse)
+def query(
+    request: QueryRequest,
+    background_tasks: BackgroundTasks,
+    api_key: str = Depends(verify_api_key),
+):
+    if agent_instance is None:
+        raise HTTPException(status_code=503, detail="Agent not initialized yet")
+
+    cached = query_cache.get(request.query, request.n_results)
+    if cached is not None:
+        background_tasks.add_task(
+            event_publisher.publish_audit_log,
+            query=request.query,
+            answer=cached["answer"],
+            validated=cached["validated"],
+            attempts=cached["attempts_used"],
+        )
+        return QueryResponse(**cached, from_cache=True)
+
+    try:
+        result = agent_instance.run(request.query, n_results=request.n_results)
+    except Exception as e:
+        logger.exception("Agent run failed")
+        raise HTTPException(status_code=500, detail=f"Internal error: {str(e)}")
+
+    citations = [
+        Citation(
+            text=c["text"],
+            source=c["metadata"].get("source"),
+            page=c["metadata"].get("page"),
+            chunk_index=c["metadata"].get("chunk_index"),
+        )
+        for c in result["chunks"]
+    ]
+
+    response = QueryResponse(
+        answer=result["answer"],
+        validated=result["is_valid"],
+        attempts_used=result["attempt"],
+        citations=citations,
+        from_cache=False,
+    )
+
+    # BackgroundTasks: FastAPI runs these AFTER the response has already
+    # been sent to the client - the user isn't waiting on Kafka at all.
+    # This is the actual decoupling your original diagram was going for,
+    # just without needing a separate microservice to achieve it.
+    background_tasks.add_task(
+        event_publisher.publish_audit_log,
+        query=request.query,
+        answer=result["answer"],
+        validated=result["is_valid"],
+        attempts=result["attempt"],
+    )
+    if not result["is_valid"]:
+        background_tasks.add_task(
+            event_publisher.publish_validation_failed,
+            query=request.query,
+            answer=result["answer"],
+            chunks_used=[c["text"] for c in result["chunks"]],
+        )
+
+    # Only cache answers that actually passed validation - we don't want
+    # to serve a known-unverified answer instantly to the next person
+    # who asks the same question.
+    if result["is_valid"]:
+        query_cache.set(
+            request.query,
+            request.n_results,
+            response.model_dump(exclude={"from_cache"}),
+        )
+
+    return response
+
+
+@app.post("/query/stream")
+def query_stream(request: QueryRequest, api_key: str = Depends(verify_api_key)):
+    """Streams the answer token-by-token via Server-Sent Events.
+
+    Trade-off vs /query: this path does NOT retry on failed validation
+    (streaming has already started/finished by the time we know whether
+    the answer passed). Instead it streams the draft as it's generated,
+    then sends one final 'done' event carrying the validation verdict
+    and citations - the client can show a "verified" badge once that
+    arrives, similar to the "Refined" tag in the original architecture
+    doc's Adversarial Twin flow, just without the automatic retry.
+    """
+    if agent_instance is None:
+        raise HTTPException(status_code=503, detail="Agent not initialized yet")
+
+    def event_stream():
+        chunks = agent_instance.retrieve_and_rerank(request.query, request.n_results)
+        full_answer_parts: list[str] = []
+
+        for delta in agent_instance.generate_stream(request.query, chunks):
+            full_answer_parts.append(delta)
+            yield f"data: {json.dumps({'delta': delta})}\n\n"
+
+        full_answer = "".join(full_answer_parts)
+        is_valid = agent_instance.validate(request.query, full_answer, chunks)
+
+        citations = [
+            {
+                "text": c["text"],
+                "source": c["metadata"].get("source"),
+                "page": c["metadata"].get("page"),
+                "chunk_index": c["metadata"].get("chunk_index"),
+            }
+            for c in chunks
+        ]
+
+        done_payload = {
+            "answer": full_answer,
+            "validated": is_valid,
+            "citations": citations,
+        }
+        yield f"event: done\ndata: {json.dumps(done_payload)}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
