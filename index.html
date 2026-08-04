@@ -151,6 +151,22 @@
             min-width: 220px;
         }
         
+        #forgetBtn {
+            background: none;
+            border: 1px solid var(--danger);
+            color: var(--danger);
+            border-radius: 4px;
+            padding: 5px 10px;
+            font-size: 11px;
+            letter-spacing: 0.04em;
+            cursor: pointer;
+            font-family: 'IBM Plex Mono', monospace;
+        }
+        
+        #forgetBtn:hover {
+            background: rgba(232, 96, 77, 0.1);
+        }
+        
         #docsPanel {
             border-bottom: 1px solid var(--border);
             background: var(--surface-2);
@@ -476,6 +492,7 @@
                 <label>X-API-Key</label>
                 <input id="apiKeyInput" type="password" placeholder="your API key" />
             </div>
+            <button id="forgetBtn" class="mono" title="Clear saved key from this browser">FORGET SAVED KEY</button>
         </div>
 
         <div id="docsPanel">
@@ -513,11 +530,41 @@
         const sendBtn = $('sendBtn');
 
         // Pre-fill from config.local.js if it was found (see that file for why
-        // this lives outside index.html itself). Falls back to defaults silently
-        // if the file is missing or empty.
+        // this lives outside index.html itself). If not found, fall back to a
+        // value previously saved in THIS browser via localStorage - this only
+        // works because index.html runs as a real deployed page (Render or
+        // opened locally), not inside a sandboxed preview, so browser storage
+        // behaves normally here.
+        //
+        // Security note: localStorage only saves YOU from retyping the key on
+        // YOUR OWN browser. The backend still checks the key on every request
+        // (see auth.py) - a visitor without the key still can't use /query.
         const cfg = window.ECHIDNA_CONFIG || {};
-        if (cfg.baseUrl) baseUrlInput.value = cfg.baseUrl;
-        if (cfg.apiKey) apiKeyInput.value = cfg.apiKey;
+
+        // If this page is being served BY the backend itself (e.g. visiting
+        // https://your-app.onrender.com/ directly, which now serves index.html
+        // - see the "/" route in main.py), default the API base to that same
+        // origin instead of hardcoded localhost.
+        const sameOriginDefault = (location.protocol === 'http:' || location.protocol === 'https:') ?
+            location.origin :
+            baseUrlInput.value;
+
+        baseUrlInput.value = cfg.baseUrl || localStorage.getItem('echidna_base_url') || sameOriginDefault;
+        apiKeyInput.value = cfg.apiKey || localStorage.getItem('echidna_api_key') || '';
+
+        baseUrlInput.addEventListener('input', () => {
+            localStorage.setItem('echidna_base_url', baseUrlInput.value);
+        });
+        apiKeyInput.addEventListener('input', () => {
+            localStorage.setItem('echidna_api_key', apiKeyInput.value);
+        });
+
+        $('forgetBtn').addEventListener('click', () => {
+            localStorage.removeItem('echidna_api_key');
+            localStorage.removeItem('echidna_base_url');
+            apiKeyInput.value = '';
+            alert('Saved key cleared from this browser.');
+        });
 
         const STAGES = ['RETRIEVE', 'RERANK', 'GENERATE', 'VALIDATE'];
 

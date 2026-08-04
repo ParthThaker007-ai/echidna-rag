@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, FileResponse
 
 # Logging MUST be configured before importing anything that logs at
 # import time (cache.py connects to Redis and logs the result as soon
@@ -101,6 +101,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/", include_in_schema=False)
+def serve_ui():
+    # Serves index.html at the root URL, so visiting the deployed site
+    # directly shows the chat console instead of a bare 404 or the API
+    # docs. include_in_schema=False keeps it out of the OpenAPI/Swagger
+    # listing, since it's a page, not an API operation.
+    return FileResponse("index.html")
 
 
 @app.get("/health", response_model=HealthResponse)
