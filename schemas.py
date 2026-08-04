@@ -30,3 +30,22 @@ class QueryResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     agent_ready: bool
+
+
+class DocumentUploadResponse(BaseModel):
+    filename: str
+    chunks_ingested: int
+
+
+class DocumentInfo(BaseModel):
+    source: str
+    chunk_count: int
+
+
+class DocumentListResponse(BaseModel):
+    documents: list[DocumentInfo]
+
+
+class DocumentDeleteResponse(BaseModel):
+    source: str
+    chunks_deleted: int

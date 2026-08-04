@@ -151,6 +151,76 @@
             min-width: 220px;
         }
         
+        #docsPanel {
+            border-bottom: 1px solid var(--border);
+            background: var(--surface-2);
+            padding: 12px 20px;
+        }
+        
+        #docsPanelHeader {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            max-width: 720px;
+            margin: 0 auto;
+        }
+        
+        #uploadLabel {
+            font-size: 11px;
+            letter-spacing: 0.06em;
+            color: var(--info);
+            cursor: pointer;
+            border: 1px solid var(--info);
+            border-radius: 4px;
+            padding: 4px 10px;
+        }
+        
+        #uploadLabel:hover {
+            background: rgba(79, 168, 232, 0.1);
+        }
+        
+        #docsList {
+            max-width: 720px;
+            margin: 8px auto 0;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        
+        .doc-chip {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 4px 8px;
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 11px;
+            color: var(--muted);
+        }
+        
+        .doc-chip .count {
+            color: var(--info);
+        }
+        
+        .doc-chip .del {
+            cursor: pointer;
+            color: var(--danger);
+            font-weight: 600;
+            padding: 0 2px;
+        }
+        
+        .doc-chip .del:hover {
+            text-decoration: underline;
+        }
+        
+        .docs-empty {
+            color: var(--muted);
+            font-size: 12px;
+            font-family: 'IBM Plex Mono', monospace;
+        }
+        
         #log {
             flex: 1;
             overflow-y: auto;
@@ -408,6 +478,17 @@
             </div>
         </div>
 
+        <div id="docsPanel">
+            <div id="docsPanelHeader">
+                <span class="mono" style="font-size:11px; letter-spacing:0.06em; color:var(--muted);">DOCUMENTS</span>
+                <label id="uploadLabel" class="mono">
+        + UPLOAD
+        <input type="file" id="fileInput" accept=".txt,.md,.pdf" hidden />
+      </label>
+            </div>
+            <div id="docsList"></div>
+        </div>
+
         <div id="log"></div>
 
         <footer>
@@ -439,6 +520,83 @@
         if (cfg.apiKey) apiKeyInput.value = cfg.apiKey;
 
         const STAGES = ['RETRIEVE', 'RERANK', 'GENERATE', 'VALIDATE'];
+
+        const fileInput = $('fileInput');
+        const docsList = $('docsList');
+
+        function authHeaders(extra) {
+            return Object.assign({
+                'X-API-Key': apiKeyInput.value
+            }, extra || {});
+        }
+
+        async function refreshDocsList() {
+            try {
+                const res = await fetch(baseUrl() + '/documents', {
+                    headers: authHeaders()
+                });
+                if (!res.ok) throw new Error('failed to load documents');
+                const data = await res.json();
+                renderDocsList(data.documents);
+            } catch (e) {
+                docsList.innerHTML = '<span class="docs-empty">could not load documents</span>';
+            }
+        }
+
+        function renderDocsList(documents) {
+            docsList.innerHTML = '';
+            if (!documents || !documents.length) {
+                docsList.innerHTML = '<span class="docs-empty">no documents ingested yet</span>';
+                return;
+            }
+            documents.forEach((doc) => {
+                const chip = document.createElement('div');
+                chip.className = 'doc-chip';
+                chip.innerHTML = `<span>${doc.source}</span><span class="count">${doc.chunk_count}</span><span class="del" title="Delete">&times;</span>`;
+                chip.querySelector('.del').addEventListener('click', () => deleteDoc(doc.source));
+                docsList.appendChild(chip);
+            });
+        }
+
+        async function deleteDoc(source) {
+            if (!confirm(`Remove all chunks for "${source}"?`)) return;
+            try {
+                const res = await fetch(baseUrl() + '/documents/' + encodeURIComponent(source), {
+                    method: 'DELETE',
+                    headers: authHeaders(),
+                });
+                if (!res.ok) throw new Error('delete failed');
+                refreshDocsList();
+            } catch (e) {
+                alert('Could not delete: ' + e.message);
+            }
+        }
+
+        fileInput.addEventListener('change', async() => {
+            const file = fileInput.files[0];
+            if (!file) return;
+
+            const formData = new FormData();
+            formData.append('file', file);
+
+            try {
+                const res = await fetch(baseUrl() + '/documents', {
+                    method: 'POST',
+                    headers: authHeaders(), // no Content-Type here - the browser sets
+                    // the correct multipart boundary itself
+                    body: formData,
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.detail || 'upload failed');
+                refreshDocsList();
+            } catch (e) {
+                alert('Upload failed: ' + e.message);
+            } finally {
+                fileInput.value = '';
+            }
+        });
+
+        refreshDocsList();
 
         gearBtn.addEventListener('click', () => settingsPanel.classList.toggle('open'));
 

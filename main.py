@@ -7,8 +7,9 @@
 import json
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks
+from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
@@ -23,11 +24,21 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 from config import settings  # noqa: F401,E402 - importing this early sets HF_HUB_OFFLINE
-from schemas import QueryRequest, QueryResponse, HealthResponse, Citation  # noqa: E402
+from schemas import (
+    QueryRequest,
+    QueryResponse,
+    HealthResponse,
+    Citation,
+    DocumentUploadResponse,
+    DocumentListResponse,
+    DocumentInfo,
+    DocumentDeleteResponse,
+)  # noqa: E402
 from auth import verify_api_key  # noqa: E402
 from agent import RAGAgent  # noqa: E402
 from cache import query_cache  # noqa: E402
 from kafka_producer import event_publisher  # noqa: E402
+from ingestion import ingest_bytes, SUPPORTED_EXTENSIONS  # noqa: E402
 
 agent_instance: RAGAgent | None = None
 
@@ -40,6 +51,29 @@ async def lifespan(app: FastAPI):
     logger.info("Initializing RAG agent...")
     agent_instance = RAGAgent()
     logger.info("Agent ready.")
+
+    # Self-healing seed step: on hosts with no persistent disk (e.g.
+    # Render's free tier), chroma_data is wiped on every restart. If
+    # the collection comes up empty and a "seed_docs/" folder is
+    # bundled in the image/repo, re-ingest it automatically so the
+    # app isn't stuck with zero documents after every spin-down.
+    # Harmless no-op on platforms with real persistent storage, since
+    # the collection won't be empty there.
+    try:
+        existing_count = agent_instance.collection.count()
+        seed_dir = Path("seed_docs")
+        if existing_count == 0 and seed_dir.is_dir():
+            seed_files = [
+                f for f in seed_dir.iterdir()
+                if f.suffix.lower() in SUPPORTED_EXTENSIONS
+            ]
+            if seed_files:
+                logger.info("Collection is empty - seeding from %d file(s) in seed_docs/", len(seed_files))
+                for f in seed_files:
+                    ingest_bytes(f.name, f.read_bytes(), agent_instance.collection)
+    except Exception:
+        logger.exception("Seed-on-startup failed - continuing with an empty collection")
+
     yield
     # Shutdown: flush any Kafka messages still in-flight so we don't
     # silently drop the last few audit events when the server stops.
@@ -196,3 +230,79 @@ def query_stream(request: QueryRequest, api_key: str = Depends(verify_api_key)):
         yield f"event: done\ndata: {json.dumps(done_payload)}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB - reasonable ceiling for a
+                                      # text/PDF document going through
+                                      # an in-memory chunking pipeline
+
+
+@app.post("/documents", response_model=DocumentUploadResponse)
+async def upload_document(
+    file: UploadFile = File(...),
+    api_key: str = Depends(verify_api_key),
+):
+    if agent_instance is None:
+        raise HTTPException(status_code=503, detail="Agent not initialized yet")
+
+    suffix = Path(file.filename).suffix.lower()
+    if suffix not in SUPPORTED_EXTENSIONS:
+        raise HTTPException(
+            status_code=415,
+            detail=f"Unsupported file type '{suffix}'. Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}",
+        )
+
+    content = await file.read()
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File too large ({len(content)} bytes). Max {MAX_UPLOAD_BYTES} bytes.",
+        )
+
+    try:
+        chunk_count = ingest_bytes(file.filename, content, agent_instance.collection)
+    except Exception:
+        logger.exception("Ingestion failed for %s", file.filename)
+        raise HTTPException(status_code=500, detail="Failed to process document")
+
+    if chunk_count == 0:
+        raise HTTPException(
+            status_code=422,
+            detail="No extractable text found in this file (empty or unreadable).",
+        )
+
+    return DocumentUploadResponse(filename=file.filename, chunks_ingested=chunk_count)
+
+
+@app.get("/documents", response_model=DocumentListResponse)
+def list_documents(api_key: str = Depends(verify_api_key)):
+    if agent_instance is None:
+        raise HTTPException(status_code=503, detail="Agent not initialized yet")
+
+    # Chroma has no native "distinct source" query, so pull all
+    # metadata and aggregate client-side. Fine at the scale a single
+    # local/demo collection runs at; a high-volume production system
+    # would instead maintain a separate documents table for this.
+    all_items = agent_instance.collection.get(include=["metadatas"])
+    counts: dict[str, int] = {}
+    for meta in all_items.get("metadatas", []) or []:
+        source = (meta or {}).get("source", "unknown")
+        counts[source] = counts.get(source, 0) + 1
+
+    documents = [DocumentInfo(source=src, chunk_count=cnt) for src, cnt in sorted(counts.items())]
+    return DocumentListResponse(documents=documents)
+
+
+@app.delete("/documents/{source}", response_model=DocumentDeleteResponse)
+def delete_document(source: str, api_key: str = Depends(verify_api_key)):
+    if agent_instance is None:
+        raise HTTPException(status_code=503, detail="Agent not initialized yet")
+
+    existing = agent_instance.collection.get(where={"source": source}, include=[])
+    ids_to_delete = existing.get("ids", [])
+
+    if not ids_to_delete:
+        raise HTTPException(status_code=404, detail=f"No chunks found for source '{source}'")
+
+    agent_instance.collection.delete(ids=ids_to_delete)
+    return DocumentDeleteResponse(source=source, chunks_deleted=len(ids_to_delete))

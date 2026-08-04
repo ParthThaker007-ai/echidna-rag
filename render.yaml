@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: echidna-rag
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false        # set manually in the Render dashboard - never commit this
+      - key: API_KEYS
+        sync: false
+      - key: REDIS_HOST
+        sync: false
+      - key: REDIS_PASSWORD
+        sync: false
+      - key: REDIS_SSL
+        value: "true"
+      - key: GROQ_MODEL
+        value: "llama-3.1-8b-instant"
+      - key: EMBEDDING_MODEL
+        value: "all-MiniLM-L6-v2"
+      - key: RERANK_MODEL
+        value: "cross-encoder/ms-marco-MiniLM-L-6-v2"
+      - key: CHROMA_PATH
+        value: "./chroma_data"
+      - key: COLLECTION_NAME
+        value: "my_documents"
+      - key: MAX_RETRIES
+        value: "2"
+      - key: DEFAULT_N_RESULTS
+        value: "2"
+      # KAFKA_BOOTSTRAP_SERVERS deliberately left at its default
+      # (localhost:9092), which won't resolve on Render - the app
+      # degrades gracefully (see kafka_producer.py) and simply runs
+      # without audit-log publishing when no broker is reachable.
