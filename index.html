@@ -500,7 +500,7 @@
                 <span class="mono" style="font-size:11px; letter-spacing:0.06em; color:var(--muted);">DOCUMENTS</span>
                 <label id="uploadLabel" class="mono">
         + UPLOAD
-        <input type="file" id="fileInput" accept=".txt,.md,.pdf" hidden />
+        <input type="file" id="fileInput" accept=".txt,.md,.pdf,.xlsx,.csv" hidden />
       </label>
             </div>
             <div id="docsList"></div>
@@ -529,16 +529,31 @@
         const queryInput = $('queryInput');
         const sendBtn = $('sendBtn');
 
+        // Public demo key - query-only (see auth.py: verify_any_key accepts
+        // this, but upload/delete require verify_admin_key and will reject
+        // it). Safe to ship in the repo for exactly that reason - a visitor
+        // using only this key can chat and browse the document list, but
+        // can never add or remove documents.
+        //
+        // Rotate any time: change DEMO_API_KEYS on Render, then update this
+        // value and redeploy. It never touches your real admin key below.
+        const DEMO_API_KEY = "parth-WkeYsDamSt-AjbhheBEhoijaeexxSDUE-283dugf23";
+
         // Pre-fill from config.local.js if it was found (see that file for why
         // this lives outside index.html itself). If not found, fall back to a
         // value previously saved in THIS browser via localStorage - this only
         // works because index.html runs as a real deployed page (Render or
         // opened locally), not inside a sandboxed preview, so browser storage
-        // behaves normally here.
+        // behaves normally here. If neither is present, fall back to the
+        // public demo key above so a fresh visitor (e.g. a recruiter) can use
+        // the console immediately with zero setup.
         //
-        // Security note: localStorage only saves YOU from retyping the key on
-        // YOUR OWN browser. The backend still checks the key on every request
-        // (see auth.py) - a visitor without the key still can't use /query.
+        // Security note: this fallback chain means YOUR browser (which has
+        // already saved your real admin key to localStorage once) keeps using
+        // that real key - localStorage is checked before the demo fallback.
+        // Everyone else gets the demo key instead. The backend still checks
+        // the key on every request (see auth.py) and enforces what each tier
+        // of key is allowed to do.
         const cfg = window.ECHIDNA_CONFIG || {};
 
         // If this page is being served BY the backend itself (e.g. visiting
@@ -550,7 +565,7 @@
             baseUrlInput.value;
 
         baseUrlInput.value = cfg.baseUrl || localStorage.getItem('echidna_base_url') || sameOriginDefault;
-        apiKeyInput.value = cfg.apiKey || localStorage.getItem('echidna_api_key') || '';
+        apiKeyInput.value = cfg.apiKey || localStorage.getItem('echidna_api_key') || DEMO_API_KEY;
 
         baseUrlInput.addEventListener('input', () => {
             localStorage.setItem('echidna_base_url', baseUrlInput.value);

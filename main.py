@@ -9,9 +9,18 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, UploadFile, File
+from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, UploadFile, File, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse
+
+# Rate limiting - protects the free Groq / Render tier from being
+# exhausted by one runaway client (or anyone who gets hold of the
+# API key) hammering the endpoints that actually cost money/quota.
+# Limits are per-IP by default.
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
 
 # Logging MUST be configured before importing anything that logs at
 # import time (cache.py connects to Redis and logs the result as soon
@@ -34,13 +43,15 @@ from schemas import (
     DocumentInfo,
     DocumentDeleteResponse,
 )  # noqa: E402
-from auth import verify_api_key  # noqa: E402
+from auth import verify_admin_key, verify_any_key  # noqa: E402
 from agent import RAGAgent  # noqa: E402
 from cache import query_cache  # noqa: E402
 from kafka_producer import event_publisher  # noqa: E402
 from ingestion import ingest_bytes, SUPPORTED_EXTENSIONS  # noqa: E402
 
 agent_instance: RAGAgent | None = None
+
+limiter = Limiter(key_func=get_remote_address)
 
 
 @asynccontextmanager
@@ -89,6 +100,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Wire up slowapi: app.state.limiter is what the @limiter.limit(...)
+# decorators look up, the exception handler turns a breach into a
+# clean 429 response instead of an unhandled error, and the middleware
+# adds the Retry-After / X-RateLimit-* headers to responses.
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
+
 # Dev-only CORS: allows the local UI (opened as a file, or served from
 # a different port) to call this API from the browser. allow_origins=["*"]
 # is fine here because we don't use cookies/credentials (auth is via the
@@ -120,19 +139,21 @@ def health_check():
 
 
 @app.post("/query", response_model=QueryResponse)
+@limiter.limit("30/hour")
 def query(
-    request: QueryRequest,
+    request: Request,
+    body: QueryRequest,
     background_tasks: BackgroundTasks,
-    api_key: str = Depends(verify_api_key),
+    api_key: str = Depends(verify_any_key),
 ):
     if agent_instance is None:
         raise HTTPException(status_code=503, detail="Agent not initialized yet")
 
-    cached = query_cache.get(request.query, request.n_results)
+    cached = query_cache.get(body.query, body.n_results)
     if cached is not None:
         background_tasks.add_task(
             event_publisher.publish_audit_log,
-            query=request.query,
+            query=body.query,
             answer=cached["answer"],
             validated=cached["validated"],
             attempts=cached["attempts_used"],
@@ -140,7 +161,7 @@ def query(
         return QueryResponse(**cached, from_cache=True)
 
     try:
-        result = agent_instance.run(request.query, n_results=request.n_results)
+        result = agent_instance.run(body.query, n_results=body.n_results)
     except Exception as e:
         logger.exception("Agent run failed")
         raise HTTPException(status_code=500, detail=f"Internal error: {str(e)}")
@@ -169,7 +190,7 @@ def query(
     # just without needing a separate microservice to achieve it.
     background_tasks.add_task(
         event_publisher.publish_audit_log,
-        query=request.query,
+        query=body.query,
         answer=result["answer"],
         validated=result["is_valid"],
         attempts=result["attempt"],
@@ -177,7 +198,7 @@ def query(
     if not result["is_valid"]:
         background_tasks.add_task(
             event_publisher.publish_validation_failed,
-            query=request.query,
+            query=body.query,
             answer=result["answer"],
             chunks_used=[c["text"] for c in result["chunks"]],
         )
@@ -187,8 +208,8 @@ def query(
     # who asks the same question.
     if result["is_valid"]:
         query_cache.set(
-            request.query,
-            request.n_results,
+            body.query,
+            body.n_results,
             response.model_dump(exclude={"from_cache"}),
         )
 
@@ -196,7 +217,8 @@ def query(
 
 
 @app.post("/query/stream")
-def query_stream(request: QueryRequest, api_key: str = Depends(verify_api_key)):
+@limiter.limit("30/hour")
+def query_stream(request: Request, body: QueryRequest, api_key: str = Depends(verify_any_key)):
     """Streams the answer token-by-token via Server-Sent Events.
 
     Trade-off vs /query: this path does NOT retry on failed validation
@@ -211,15 +233,15 @@ def query_stream(request: QueryRequest, api_key: str = Depends(verify_api_key)):
         raise HTTPException(status_code=503, detail="Agent not initialized yet")
 
     def event_stream():
-        chunks = agent_instance.retrieve_and_rerank(request.query, request.n_results)
+        chunks = agent_instance.retrieve_and_rerank(body.query, body.n_results)
         full_answer_parts: list[str] = []
 
-        for delta in agent_instance.generate_stream(request.query, chunks):
+        for delta in agent_instance.generate_stream(body.query, chunks):
             full_answer_parts.append(delta)
             yield f"data: {json.dumps({'delta': delta})}\n\n"
 
         full_answer = "".join(full_answer_parts)
-        is_valid = agent_instance.validate(request.query, full_answer, chunks)
+        is_valid = agent_instance.validate(body.query, full_answer, chunks)
 
         citations = [
             {
@@ -242,14 +264,16 @@ def query_stream(request: QueryRequest, api_key: str = Depends(verify_api_key)):
 
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB - reasonable ceiling for a
-                                      # text/PDF document going through
-                                      # an in-memory chunking pipeline
+                                      # text/PDF/spreadsheet document going
+                                      # through an in-memory chunking pipeline
 
 
 @app.post("/documents", response_model=DocumentUploadResponse)
+@limiter.limit("15/hour")
 async def upload_document(
+    request: Request,
     file: UploadFile = File(...),
-    api_key: str = Depends(verify_api_key),
+    api_key: str = Depends(verify_admin_key),
 ):
     if agent_instance is None:
         raise HTTPException(status_code=503, detail="Agent not initialized yet")
@@ -284,7 +308,7 @@ async def upload_document(
 
 
 @app.get("/documents", response_model=DocumentListResponse)
-def list_documents(api_key: str = Depends(verify_api_key)):
+def list_documents(api_key: str = Depends(verify_any_key)):
     if agent_instance is None:
         raise HTTPException(status_code=503, detail="Agent not initialized yet")
 
@@ -303,7 +327,7 @@ def list_documents(api_key: str = Depends(verify_api_key)):
 
 
 @app.delete("/documents/{source}", response_model=DocumentDeleteResponse)
-def delete_document(source: str, api_key: str = Depends(verify_api_key)):
+def delete_document(source: str, api_key: str = Depends(verify_admin_key)):
     if agent_instance is None:
         raise HTTPException(status_code=503, detail="Agent not initialized yet")
 
